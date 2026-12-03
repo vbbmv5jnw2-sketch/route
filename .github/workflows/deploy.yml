@@ -29,7 +29,7 @@ jobs:
 
       - name: Publish Blazor WASM
         # TestApp フォルダ内のプロジェクトをビルドして ./publish に出力します
-        run: dotnet publish ./TestApp -c Release -o ./publish
+        run: dotnet publish . -c Release -o ./publish
 
       - name: Prepare GitHub Pages files
         run: |
