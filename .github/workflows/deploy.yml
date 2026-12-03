@@ -1,0 +1,47 @@
+﻿name: Deploy Blazor WASM to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          # ご自分のプロジェクトの .NET バージョンに合わせて書き換えてください（例: 8.0.x / 9.0.x / 10.0.x）
+          dotnet-version: "8.0.x"
+
+      - name: Publish Blazor WASM
+        # TestApp フォルダ内のプロジェクトをビルドして ./publish に出力します
+        run: dotnet publish ./TestApp -c Release -o ./publish
+
+      - name: Prepare GitHub Pages files
+        run: |
+          # wwwroot の中身を ./publish/wwwroot に確実に揃えます
+          cp ./publish/wwwroot/index.html ./publish/wwwroot/404.html
+          touch ./publish/wwwroot/.nojekyll
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./publish/wwwroot
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,17 @@
+実行手順
+
+TestAppフォルダ
+- Pagesフォルダ - Route.razor：アプリ画面の設定プログラミングファイル
+
+- Servicesフォルダ - CalDistance.cs：水平距離計算
+		   - DemTile.cs：DEMデータ読み込み
+		   - Dikstra.cs：ダイクストラ法を基にしたアルゴリズム部分
+		   - JsonLoad.cs：地図データ読み込み
+		   - RouteService.cs：メイン実行
+		   - Test.cs：ダイクストラ用の優先度付きキュー
+
+- wwwroot - dem - all_dem_tiles.json：すべてのDEMファイルを記録し、読み込みで使うファイル
+		- FG-GML____________：DEMデータファイル
+
+
+- Program.cs：実行するファイル

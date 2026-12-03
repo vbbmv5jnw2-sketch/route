@@ -1,0 +1,323 @@
+@page "/route"
+@inject RouteService RouteService
+@inject DemTile DemTile
+@inject Calculate Calculate
+@inject IJSRuntime JS
+
+<PageTitle>TimeRoute</PageTitle>
+
+<h3>ルート案内</h3>
+
+<div class="mb-2 d-flex align-items-center flex-wrap gap-2">
+    <button class="btn @(isGoalMode ? "btn-danger" : "btn-outline-secondary")" @onclick="ToggleGoalMode">
+        @(isGoalMode ? "■ ゴール設定モード中 (クリックで配置)" : "□ ゴール設定モードにする")
+    </button>
+
+    <span class="text-muted">@GoalStatusText</span>
+</div>
+
+@if (hasGoal)
+{
+    <div class="alert alert-info py-2 mb-3">
+        <strong>予想移動時間:</strong> @EstimatedTimeText
+    </div>
+}
+
+<div class="mb-2 d-flex align-items-center flex-wrap gap-4">
+    <div class="d-flex align-items-center">
+        <label class="me-2 mb-0">移動手段:</label>
+        <select @bind="SelectedSpeed" @bind:after="OnSpeedChanged" class="form-select d-inline-block w-auto">
+            <option value="70">徒歩 (分速70m)</option>
+            <option value="200">自転車 (分速200m)</option>
+            <option value="400">車 (分速400m)</option>
+        </select>
+    </div>
+
+    <div class="d-flex align-items-center">
+        <label class="me-2 mb-0">許容追加時間:</label>
+        <select @bind="SelectedExtraOption" @bind:after="OnExtraOptionChanged" class="form-select d-inline-block w-auto">
+            <option value="none">指定なし</option>
+            <option value="15">15分以内</option>
+            <option value="30">30分以内</option>
+            <option value="45">45分以内</option>
+            <option value="60">1時間以内</option>
+        </select>
+    </div>
+</div>
+
+<div class="mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <div class="d-flex align-items-center flex-wrap gap-2">
+        <button class="btn btn-primary" @onclick="() => SearchRoute(0)" disabled="@(!hasGoal || isCalculatingTime)">最短ルート</button>
+        <button class="btn btn-success" @onclick="() => SearchRoute(1)" disabled="@(!hasGoal || isCalculatingTime)">映え優先ルート</button>
+        <button class="btn btn-warning" @onclick="() => SearchRoute(2)" disabled="@(!hasGoal || isCalculatingTime)">混雑回避ルート</button>
+    </div>
+
+    <div>
+        <button class="btn btn-outline-secondary" @onclick="ChangeRouteVariation" disabled="@(!hasGoal || isCalculatingTime || !hasSearchedRoute)" title="保存済みの別ルート候補へ即座に切り替え">
+            🔄 ルート変更
+        </button>
+    </div>
+</div>
+
+<div id="map" style="height:500px; border:1px solid #ccc;"></div>
+
+<div class="mt-2">
+    <button class="btn btn-outline-dark" @onclick="ToggleDebugNetwork">
+        @(showDebugNetwork ? "● ノード＆つながり表示中" : "○ ノード＆つながりを表示")
+    </button>
+</div>
+
+@code {
+    private int SelectedSpeed = 70;
+    private string SelectedExtraOption = "none";
+    private int currentRouteMode = 0;
+    private int currentVariationIndex = 0;
+    private bool hasSearchedRoute = false;
+
+    private readonly Dictionary<string, List<List<LatLng>>> candidateCache = new();
+
+    private double CurrentLat = 35.9943; // 茅野駅
+    private double CurrentLon = 138.1523;
+
+    private double GoalLat;
+    private double GoalLon;
+    private bool hasGoal = false;
+    private bool isGoalMode = false;
+    private bool isCalculatingTime = false;
+    private bool showDebugNetwork = false;
+    private string GoalStatusText = "※ 「ゴール設定モードにする」を押してから地図をクリックしてください";
+    private string EstimatedTimeText = "未計算";
+
+    private string GetCacheKey(int routeMode)
+    {
+        string extraKey = routeMode == 0 ? "none" : SelectedExtraOption;
+        return $"{routeMode}_{SelectedSpeed}_{extraKey}";
+    }
+
+    private double? GetMaxExtraMinutes()
+    {
+        return SelectedExtraOption switch
+        {
+            "15" => 15.0,
+            "30" => 30.0,
+            "45" => 45.0,
+            "60" => 60.0,
+            _ => null
+        };
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("geoFunctions.getLocation", DotNetObjectReference.Create(this));
+            }
+            catch
+            {
+                await InitializeMapWithCurrentLocation(CurrentLat, CurrentLon);
+            }
+        }
+    }
+
+    private async Task ToggleGoalMode()
+    {
+        isGoalMode = !isGoalMode;
+        await JS.InvokeVoidAsync("mapFunctions.setGoalMode", isGoalMode);
+
+        if (isGoalMode)
+        {
+            GoalStatusText = "※ 地図上の目的地をクリックしてピンを置いてください";
+        }
+        else if (hasGoal)
+        {
+            GoalStatusText = $"ゴール設定完了 (緯度: {GoalLat:F4}, 経度: {GoalLon:F4})";
+        }
+        else
+        {
+            GoalStatusText = "※ ゴール設定モードがオフです";
+        }
+    }
+
+    private async Task ToggleDebugNetwork()
+    {
+        showDebugNetwork = !showDebugNetwork;
+
+        if (showDebugNetwork)
+        {
+            var network = await RouteService.GetDebugNetworkAsync();
+            await JS.InvokeVoidAsync("mapFunctions.drawDebugNetwork", network, false);
+        }
+        else
+        {
+            await JS.InvokeVoidAsync("mapFunctions.drawDebugNetwork", null, true);
+        }
+    }
+
+    private async Task OnSpeedChanged()
+    {
+        candidateCache.Clear();
+        currentVariationIndex = 0;
+        if (hasGoal && hasSearchedRoute)
+        {
+            await SearchRoute(currentRouteMode, resetVariation: true);
+        }
+    }
+
+    private async Task OnExtraOptionChanged()
+    {
+        candidateCache.Clear();
+        currentVariationIndex = 0;
+        if (hasGoal && hasSearchedRoute && currentRouteMode != 0)
+        {
+            await SearchRoute(currentRouteMode, resetVariation: true);
+        }
+    }
+
+    private async Task SearchRoute(int routeMode, bool resetVariation = true)
+    {
+        if (!hasGoal) return;
+
+        currentRouteMode = routeMode;
+        hasSearchedRoute = true;
+        if (resetVariation)
+        {
+            currentVariationIndex = 0;
+        }
+
+        var candidates = await GetOrBuildCandidatesAsync(routeMode);
+        await DisplayCandidateAtIndexAsync(candidates, currentVariationIndex);
+    }
+
+    private async Task ChangeRouteVariation()
+    {
+        if (!hasGoal || !hasSearchedRoute || isCalculatingTime) return;
+
+        var candidates = await GetOrBuildCandidatesAsync(currentRouteMode);
+        if (candidates.Count == 0)
+        {
+            EstimatedTimeText = "条件に合うルートが見つかりませんでした";
+            StateHasChanged();
+            return;
+        }
+
+        currentVariationIndex = (currentVariationIndex + 1) % candidates.Count;
+        await DisplayCandidateAtIndexAsync(candidates, currentVariationIndex);
+    }
+
+    private async Task<List<List<LatLng>>> GetOrBuildCandidatesAsync(int routeMode)
+    {
+        string key = GetCacheKey(routeMode);
+        if (candidateCache.TryGetValue(key, out var cached) && cached.Count > 0)
+        {
+            return cached;
+        }
+
+        isCalculatingTime = true;
+        EstimatedTimeText = "計算中…";
+        StateHasChanged();
+
+        var builtCandidates = new List<List<LatLng>>();
+        var maxExtra = routeMode == 0 ? null : GetMaxExtraMinutes();
+
+        // 最大4候補まで事前計算してキャッシュ保存
+        for (int v = 0; v < 4; v++)
+        {
+            var route = await RouteService.LoadRouteAsync(
+                SelectedSpeed, CurrentLat, CurrentLon, GoalLat, GoalLon, routeMode, maxExtra, v);
+
+            if (route == null || route.Count == 0)
+                break;
+
+            bool isSameAsExisting = builtCandidates.Any(existing =>
+                existing.Count == route.Count &&
+                existing.Zip(route, (a, b) => Math.Abs(a.Lat - b.Lat) < 1e-7 && Math.Abs(a.Lng - b.Lng) < 1e-7).All(x => x));
+
+            if (!isSameAsExisting)
+            {
+                builtCandidates.Add(route);
+            }
+        }
+
+        candidateCache[key] = builtCandidates;
+        isCalculatingTime = false;
+        return builtCandidates;
+    }
+
+    private async Task DisplayCandidateAtIndexAsync(List<List<LatLng>> candidates, int index)
+    {
+        if (candidates.Count == 0)
+        {
+            EstimatedTimeText = "条件に合うルートが見つかりませんでした";
+            Console.WriteLine("条件に合うルートが見つかりませんでした。");
+            StateHasChanged();
+            return;
+        }
+
+        int safeIndex = ((index % candidates.Count) + candidates.Count) % candidates.Count;
+        currentVariationIndex = safeIndex;
+
+        var selectedRoute = candidates[safeIndex];
+        await JS.InvokeVoidAsync("mapFunctions.drawRoute", selectedRoute);
+        UpdateEstimatedTimeFromRoute(selectedRoute, safeIndex + 1, candidates.Count);
+        StateHasChanged();
+    }
+
+    private void UpdateEstimatedTimeFromRoute(List<LatLng> route, int candidateNumber, int totalCandidates)
+    {
+        double totalMeters = 0;
+        for (int i = 0; i < route.Count - 1; i++)
+        {
+            totalMeters += Calculate.GetDistance(route[i].Lat, route[i].Lng, route[i + 1].Lat, route[i + 1].Lng);
+        }
+
+        double minutes = SelectedSpeed > 0 ? totalMeters / SelectedSpeed : 0;
+        int roundedMinutes = Math.Max(1, (int)Math.Round(minutes));
+        double totalKm = totalMeters / 1000.0;
+
+        EstimatedTimeText = $"約 {roundedMinutes} 分（距離: {totalKm:F2} km / 候補 #{candidateNumber} / 全{totalCandidates}件）";
+    }
+
+    [JSInvokable]
+    public async Task SetLocation(double lat, double lon)
+    {
+        await InitializeMapWithCurrentLocation(lat, lon);
+    }
+
+    private async Task InitializeMapWithCurrentLocation(double lat, double lon)
+    {
+        CurrentLat = lat;
+        CurrentLon = lon;
+
+        // 先にDEMタイルを確実に読み込む
+        await DemTile.LoadNearDemTilesAsync(CurrentLat, CurrentLon);
+
+        // マップ初期化
+        await JS.InvokeVoidAsync("mapFunctions.initMap", CurrentLat, CurrentLon, DotNetObjectReference.Create(this));
+
+        var posts = await RouteService.LoadPostsAsync();
+        if (posts != null)
+        {
+            await JS.InvokeVoidAsync("mapFunctions.drawHeatmap", posts);
+        }
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task SetGoal(double lat, double lon)
+    {
+        GoalLat = lat;
+        GoalLon = lon;
+        hasGoal = true;
+        isGoalMode = false;
+        currentVariationIndex = 0;
+        hasSearchedRoute = false;
+        candidateCache.Clear();
+        await JS.InvokeVoidAsync("mapFunctions.setGoalMode", false);
+
+        GoalStatusText = $"ゴール設定完了 (緯度: {lat:F4}, 経度: {lon:F4})";
+        EstimatedTimeText = "ルートボタンを押してください";
+        StateHasChanged();
+    }
+}
